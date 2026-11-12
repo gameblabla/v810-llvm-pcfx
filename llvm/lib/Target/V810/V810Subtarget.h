@@ -18,7 +18,6 @@ class V810Subtarget : public V810GenSubtargetInfo {
 private:
   bool IsNintendo;
   bool EnableGPRelativeRAM;
-  bool NoIOMemOps;
   bool EnableAppRegisters;
   bool IsV830;
 
@@ -49,7 +48,6 @@ public:
   }
 
   bool isNintendo() const { return IsNintendo; }
-  bool noIOMemOps() const { return NoIOMemOps; }
 
   bool isV830() const { return IsV830; }
 

@@ -992,10 +992,22 @@ def : Pat<(i32 (extloadi16 ADDRri:$addr)), (LD_H ADDRri:$addr)>;
 def : Pat<(i32 (extloadi8 ADDRri:$addr)), (LD_B ADDRri:$addr)>;
 
 // bools (i1) can be loaded as bytes
+let Predicates = [HasIOMemOps] in {
 def : Pat<(i32 (extloadi1 ADDRri:$addr)), (IN_B ADDRri:$addr)>;
 def : Pat<(i32 (zextloadi1 ADDRri:$addr)), (IN_B ADDRri:$addr)>;
 def : Pat<(i32 (sextloadi1 ADDRri:$addr)),
           (SHLi (SARi (IN_B ADDRri:$addr), 31), 31)>;
+}
+
+// Without IN.x (PC-FX): zero-extend with LD.x + ANDI instead.
+let Predicates = [NoIOMemOps] in {
+def : Pat<(i32 (zextloadi8 ADDRri:$addr)), (ANDI (LD_B ADDRri:$addr), 255)>;
+def : Pat<(i32 (zextloadi16 ADDRri:$addr)), (ANDI (LD_H ADDRri:$addr), 65535)>;
+def : Pat<(i32 (extloadi1 ADDRri:$addr)), (LD_B ADDRri:$addr)>;
+def : Pat<(i32 (zextloadi1 ADDRri:$addr)), (ANDI (LD_B ADDRri:$addr), 1)>;
+def : Pat<(i32 (sextloadi1 ADDRri:$addr)),
+          (SHLi (SARi (LD_B ADDRri:$addr), 31), 31)>;
+}
 
 // i8, i16, and i32 loads ARE atomic loads
 def : Pat<(i32 (atomic_load_32 ADDRri:$addr)), (LD_W ADDRri:$addr)>;

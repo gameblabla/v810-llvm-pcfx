@@ -12,11 +12,6 @@ def FeatureAppRegisters
   : SubtargetFeature<"app-regs", "EnableAppRegisters", "true",
                      "Allow r1, r2, r4, and r5 to be allocated if not otherwise used.">;
 
-def FeatureNoIOMemOps
-  : SubtargetFeature<"no-io-mem-ops", "NoIOMemOps", "true",
-                     "Never select IN.x/OUT.x for ordinary memory accesses (on "
-                     "PC-FX they address the I/O port space, not RAM)">;
-
 def FeatureV830
   : SubtargetFeature<"v830", "IsV830", "true",
                      "Use the v830 instruction set">;

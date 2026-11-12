@@ -1,6 +1,9 @@
+// v810-gcc (and so newlib/libpcfx) passes the LAST NAMED argument of a variadic
+// function on the stack together with the variadic ones, so that va_start can
+// point at it; only the earlier named arguments go in r6-r9.
 class CCIfArgIsVarArg<CCAction A>
   : CCIf<"State.isVarArg() && "
-         "ValNo >= static_cast<V810CCState&>(State).getNumFixedParams()",
+         "ValNo + 1 >= static_cast<V810CCState&>(State).getNumFixedParams()",
          A>;
 
 def CC_V810 : CallingConv<[

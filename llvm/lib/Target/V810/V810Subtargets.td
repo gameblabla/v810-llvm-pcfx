@@ -12,6 +12,9 @@ def IsV830orNintendo : Predicate<"Subtarget->isV830() || Subtarget->isNintendo()
 
 // IN.x/OUT.x are I/O-space instructions on the PC-FX, so they must not be used
 // to implement plain loads/stores there (the Virtual Boy has no I/O space and
-// treats them as memory accesses).
-def HasIOMemOps : Predicate<"!Subtarget->noIOMemOps()">,
-                  AssemblerPredicate<(all_of (not FeatureNoIOMemOps))>;
+// treats them as memory accesses).  Selection-only predicates: the assembler
+// must keep accepting IN/OUT for inline asm.
+def HasIOMemOps : Predicate<"Subtarget->isNintendo()">;
+
+def NoIOMemOps : Predicate<"!Subtarget->isNintendo()">;
+
