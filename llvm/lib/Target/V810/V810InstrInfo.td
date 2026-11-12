@@ -181,6 +181,7 @@ let mayLoad = 1, Itinerary = IIC_Load in {
     [(set i32:$r2, (load ADDRri:$addr))],
     [WriteLoad]
   >;
+  let Predicates = [HasIOMemOps] in
   def IN_W : FormatVI<0b111011,
     (outs GenRegs:$r2), (ins (MEMri $r1, $disp):$addr),
     "in.w $addr, $r2",
@@ -193,6 +194,7 @@ let mayLoad = 1, Itinerary = IIC_Load in {
     [(set i32:$r2, (sextloadi16 ADDRri:$addr))],
     [WriteLoad]
   >;
+  let Predicates = [HasIOMemOps] in
   def IN_H : FormatVI<0b111001,
     (outs GenRegs:$r2), (ins (MEMri $r1, $disp):$addr),
     "in.h $addr, $r2",
@@ -205,6 +207,7 @@ let mayLoad = 1, Itinerary = IIC_Load in {
     [(set i32:$r2, (sextloadi8 ADDRri:$addr))],
     [WriteLoad]
   >;
+  let Predicates = [HasIOMemOps] in
   def IN_B : FormatVI<0b111000,
     (outs GenRegs:$r2), (ins (MEMri $r1, $disp):$addr),
     "in.b $addr, $r2",
@@ -220,6 +223,7 @@ let mayStore = 1, Itinerary = IIC_Store in {
     [(store i32:$r2, ADDRri:$addr)],
     [WriteStore]
   >;
+  let Predicates = [HasIOMemOps] in
   def OUT_W : FormatVI<0b111111,
     (outs), (ins (MEMri $r1, $disp):$addr, GenRegs:$r2),
     "out.w $r2, $addr",
@@ -232,6 +236,7 @@ let mayStore = 1, Itinerary = IIC_Store in {
     [(truncstorei16 i32:$r2, ADDRri:$addr)],
     [WriteStore]
   >;
+  let Predicates = [HasIOMemOps] in
   def OUT_H : FormatVI<0b111101,
     (outs), (ins (MEMri $r1, $disp):$addr, GenRegs:$r2),
     "out.h $r2, $addr",
@@ -244,6 +249,7 @@ let mayStore = 1, Itinerary = IIC_Store in {
     [(truncstorei8 i32:$r2, ADDRri:$addr)],
     [WriteStore]
   >;
+  let Predicates = [HasIOMemOps] in
   def OUT_B : FormatVI<0b111100,
     (outs), (ins (MEMri $r1, $disp):$addr, GenRegs:$r2),
     "out.b $r2, $addr",

@@ -21,6 +21,7 @@ V810Subtarget &V810Subtarget::initializeSubtargetDependencies(const Triple &TT,
   IsNintendo = false;
   IsV830 = false;
   EnableGPRelativeRAM = false;
+  NoIOMemOps = false;
   EnableAppRegisters = false;
 
   StringRef CPUName = getCPUName(TT, CPU);
