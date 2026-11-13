@@ -6,6 +6,7 @@ using namespace llvm;
 
 #include "llvm/Support/CommandLine.h"
 #include <tuple>
+static cl::opt<unsigned> V810LSRRegW("v810-lsr-regw", cl::init(1), cl::Hidden, cl::desc("V810 LSR mode 3: weight of one register in the instruction-equivalent cost"));
 static cl::opt<unsigned> V810LSRMode(
     "v810-lsr-mode", cl::init(2), cl::Hidden,
     cl::desc("V810 LSR cost order: 0 = LLVM default, 1 = base adds first, 2 = estimated instructions (2-address adds count double) first"));
@@ -145,6 +146,12 @@ bool V810TTIImpl::isLSRCostLess(const TTI::LSRCost &C1, const TTI::LSRCost &C2) 
     /* every base add is mov+add on a two-address ISA with no reg+reg addressing */
     const unsigned I1 = C1.AddRecCost + 2 * C1.NumBaseAdds + C1.NumIVMuls + C1.ImmCost, I2 = C2.AddRecCost + 2 * C2.NumBaseAdds + C2.NumIVMuls + C2.ImmCost;
     return std::tie(I1, C1.NumRegs, C1.SetupCost, C1.ScaleCost) < std::tie(I2, C2.NumRegs, C2.SetupCost, C2.ScaleCost);
+  }
+  case 3: {
+    /* instructions and registers in one weighted sum (every live IV register costs a copy/add per iteration somewhere) */
+    const unsigned W = V810LSRRegW;
+    const unsigned I1 = C1.AddRecCost + 2 * C1.NumBaseAdds + C1.NumIVMuls + C1.ImmCost + W * C1.NumRegs, I2 = C2.AddRecCost + 2 * C2.NumBaseAdds + C2.NumIVMuls + C2.ImmCost + W * C2.NumRegs;
+    return std::tie(I1, C1.SetupCost, C1.ScaleCost) < std::tie(I2, C2.SetupCost, C2.ScaleCost);
   }
   default:
     return BaseT::isLSRCostLess(C1, C2);

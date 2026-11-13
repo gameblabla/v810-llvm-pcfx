@@ -295,7 +295,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
     [(set i32:$r2, (and GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
   >;
-  let Constraints = "$r2 = $r2_" in
+  let Constraints = "$r2 = $r2_", isCommutable = 1 in
   def AND : FormatI<0b001101,
     (outs GenRegs:$r2), (ins GenRegs:$r2_, GenRegs:$r1),
     "and $r1, $r2",
@@ -309,7 +309,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
     [(set i32:$r2, (or GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
   >;
-  let Constraints = "$r2 = $r2_" in
+  let Constraints = "$r2 = $r2_", isCommutable = 1 in
   def OR : FormatI<0b001100,
     (outs GenRegs:$r2), (ins GenRegs:$r2_, GenRegs:$r1),
     "or $r1, $r2",
@@ -323,7 +323,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
     [(set i32:$r2, (xor GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
   >;
-  let Constraints = "$r2 = $r2_" in
+  let Constraints = "$r2 = $r2_", isCommutable = 1 in
   def XOR : FormatI<0b001110,
     (outs GenRegs:$r2), (ins GenRegs:$r2_, GenRegs:$r1),
     "xor $r1, $r2",
@@ -400,7 +400,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1, V810_CYFlag = 1, V810_OVFlag =
     [(set i32:$r2, (add GenRegs:$r1, simm16:$imm))],
     [WriteALU]
   >;
-  let Constraints = "$r2 = $r2_" in
+  let Constraints = "$r2 = $r2_", isCommutable = 1 in
   def ADDrr : FormatI<0b000001,
     (outs GenRegs:$r2), (ins GenRegs:$r2_, GenRegs:$r1),
     "add $r1, $r2",
