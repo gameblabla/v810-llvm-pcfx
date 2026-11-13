@@ -3,6 +3,13 @@
 
 using namespace llvm;
 
+// Like GCC's -msda=N: every writable global object whose size is known and at most N
+// bytes goes to .sdata/.sbss and is addressed gp-relative (one ld/st instead of movhi + ld/st).
+// Needs the linker script to place .sdata/.sbss inside the +-32K window around gp.
+cl::opt<unsigned> llvm::V810SDAThreshold(
+    "v810-sda-threshold", cl::init(0), cl::Hidden,
+    cl::desc("Place writable globals of at most this many bytes in the gp-relative small data area"));
+
 #define DEBUG_TYPE "v810-subtarget"
 
 #define GET_SUBTARGETINFO_TARGET_DESC
@@ -20,6 +27,7 @@ V810Subtarget &V810Subtarget::initializeSubtargetDependencies(const Triple &TT,
                                                               StringRef FS) {
   IsNintendo = false;
   IsV830 = false;
+  IsPCFX = TT.getOSAndEnvironmentName() == "pcfx";
   EnableGPRelativeRAM = false;
   EnableAppRegisters = false;
 

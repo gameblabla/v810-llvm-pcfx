@@ -558,6 +558,10 @@ static std::string computeWebAssemblyDataLayout(const Triple &TT) {
 }
 
 static std::string computeV810DataLayout(const Triple &T) {
+  // `pcfx` OS: GNU-toolchain symbol naming (a leading `_` on every global), what
+  // v810-gcc, newlib, libpcfx and hand-written asm use. Done with the Mach-O mangling mode.
+  if (T.getOSAndEnvironmentName() == "pcfx")
+    return "e-m:o-p:32:32-i32:32-i64:32-f32:32-a:0:32-n32:32-S32";
   return "e-p:32:32-i32:32-i64:32-f32:32-a:0:32-n32:32-S32";
 }
 

@@ -1,6 +1,8 @@
 #include "V810Subtarget.h"
 #include "V810TargetMachine.h"
 #include "V810TargetObjectFile.h"
+#include "V810Subtarget.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/Target/TargetMachine.h"
@@ -38,7 +40,12 @@ bool V810TargetObjectFile::isGlobalInSmallSection(const GlobalObject *GO, const 
     // Put ALL non-constant variables in a small section
     return true;
   }
-  // It's all or nothing
+  if (V810SDAThreshold) {
+    // Declarations of incomplete types (extern int a[]) have size 0: unknown, so not small
+    // (their definition may still be in .sdata: absolute addressing works for it).
+    uint64_t Size = GVar->getGlobalSize(GVar->getDataLayout());
+    return Size > 0 && Size <= V810SDAThreshold;
+  }
   return false;
 }
 
