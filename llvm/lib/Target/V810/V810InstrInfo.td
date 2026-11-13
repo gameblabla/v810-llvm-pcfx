@@ -387,7 +387,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
 // Maths
 
 let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1, V810_CYFlag = 1, V810_OVFlag = 1 in {
-  let Constraints = "$r2 = $r1" in
+  let Constraints = "$r2 = $r1", isConvertibleToThreeAddress = 1 in
   def ADDri : FormatII<0b010001,
     (outs GenRegs:$r2), (ins GenRegs:$r1, simm5Op:$imm),
     "add $imm, $r2",

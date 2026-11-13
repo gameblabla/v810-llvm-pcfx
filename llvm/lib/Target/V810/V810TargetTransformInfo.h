@@ -34,6 +34,8 @@ public:
                                      TTI::OperandValueInfo Op2Info = {TTI::OK_AnyValue, TTI::OP_None},
                                      const Instruction *I = nullptr) const override;
 
+  bool isLSRCostLess(const TTI::LSRCost &C1, const TTI::LSRCost &C2) const override;
+
   InstructionCost getIntImmCost(const APInt &Imm, Type *Ty,
                                 TTI::TargetCostKind CostKind) const override;
   InstructionCost getIntImmCostInst(unsigned Opcode, unsigned Idx, const APInt &Imm, Type *Ty,

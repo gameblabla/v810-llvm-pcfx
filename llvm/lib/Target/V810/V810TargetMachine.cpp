@@ -81,6 +81,7 @@ public:
   }
 
   void addIRPasses() override;
+  void addPreRegAlloc() override;
   bool addInstSelector() override;
   void addPreEmitPass() override;
   void addPreEmitPass2() override;
@@ -95,6 +96,10 @@ void V810PassConfig::addIRPasses() {
   addPass(createAtomicExpandLegacyPass());
 
   TargetPassConfig::addIRPasses();
+}
+
+void V810PassConfig::addPreRegAlloc() {
+  addPass(createV810FoldSetfBranchPass());
 }
 
 bool V810PassConfig::addInstSelector() {

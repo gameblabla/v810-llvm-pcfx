@@ -50,6 +50,9 @@ class V810InstrInfo : public V810GenInstrInfo {
   Register isStoreToStackSlot(const MachineInstr &MI,
                               int &FrameIndex) const override;
 
+  /// add imm5,rd (two-address) -> addi imm,rs,rd when the source stays live (saves the mov the two-address pass would insert)
+  MachineInstr *convertToThreeAddress(MachineInstr &MI, LiveIntervals *LIS) const override;
+
   virtual void copyPhysReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
                            const DebugLoc &DL, Register DestReg, Register SrcReg,
                            bool KillSrc, bool RenamableDest = false,

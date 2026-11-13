@@ -101,6 +101,10 @@ namespace llvm {
       return isInt<16>(Value);
     }
 
+    /* ld/st have only disp16[reg]: no reg+reg, no scaled index (the default RISCy r+r made LSR build base+index addresses: add+add per access) */
+    bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM, Type *Ty,
+                               unsigned AddrSpace, Instruction *I = nullptr) const override;
+
     bool IsGPRelative(const GlobalValue *GVal) const;
   };
 }

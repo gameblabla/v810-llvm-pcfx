@@ -1,6 +1,7 @@
 #include "V810InstrInfo.h"
 #include "V810.h"
 #include "V810Subtarget.h"
+#include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineScheduler.h"
@@ -505,4 +506,15 @@ unsigned V810InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
 
   unsigned Opcode = MI.getOpcode();
   return get(Opcode).getSize();
+}
+
+MachineInstr *V810InstrInfo::convertToThreeAddress(MachineInstr &MI, LiveIntervals *LIS) const {
+  if (MI.getOpcode() != V810::ADDri) return nullptr;
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineInstrBuilder MIB = BuildMI(MBB, MI, MI.getDebugLoc(), get(V810::ADDI))
+                                .add(MI.getOperand(0)).add(MI.getOperand(1)).add(MI.getOperand(2));
+  MIB.copyImplicitOps(MI);                      // the flag def (ADDI sets the same flags)
+  MIB->setFlags(MI.getFlags());
+  if (LIS) LIS->ReplaceMachineInstrInMaps(MI, *MIB);
+  return MIB;
 }

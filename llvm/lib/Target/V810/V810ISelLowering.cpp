@@ -18,6 +18,14 @@
 using namespace llvm;
 
 // Experiments (SupernaviX/v810-llvm issues #6, #7); default off = unchanged code generation.
+static cl::opt<bool> V810RRAddr(
+    "v810-addrmode-rr", cl::init(false), cl::Hidden,
+    cl::desc("V810: report reg+reg addressing as legal (old default of TargetLowering; the hardware has only disp16[reg])"));
+
+static cl::opt<bool> NoBrFold(
+    "v810-no-brcc-fold", cl::init(false), cl::Hidden,
+    cl::desc("V810: do not fold br_cc(setcc) into one cmp+bcond"));
+
 static cl::opt<bool> V810JumpExpensive(
     "v810-jump-expensive", cl::Hidden, cl::init(false),
     cl::desc("V810: treat conditional branches as expensive (fewer short-circuit branches, more setcc/and/or)"));
@@ -723,6 +731,33 @@ static SDValue LowerBR_CC(SDValue Op, SelectionDAG &DAG) {
   SDVTList VTWithGlue = DAG.getVTList(VT, MVT::Glue);
   SDValue Cond;
   SDValue Cmp;
+  if (!LHS.getValueType().isFloatingPoint() && !NoBrFold) {
+    // br_cc (setcc a, b, cc), 0/1, eq/ne: branch on cc itself (cmp+setf+cmp+bcond -> cmp+bcond)
+    if (auto *K = dyn_cast<ConstantSDNode>(RHS)) {
+      uint64_t KV = K->getZExtValue();
+      if ((KV == 0 || KV == 1) && (CC == ISD::SETEQ || CC == ISD::SETNE)) {
+        const bool TakenWhenTrue = (CC == ISD::SETNE) == (KV == 0);   // (x != 0) or (x == 1)
+        SDValue A, B;
+        int InnerCC = -1;
+        if (LHS.getOpcode() == ISD::SETCC && !LHS.getOperand(0).getValueType().isFloatingPoint()) {
+          A = LHS.getOperand(0); B = LHS.getOperand(1);
+          InnerCC = IntCondCodeToCC(cast<CondCodeSDNode>(LHS.getOperand(2))->get());
+        } else if (LHS.getOpcode() == V810ISD::SETF && LHS.getNumOperands() == 2 && LHS.getOperand(1).getOpcode() == V810ISD::CMP) {
+          SDValue InnerCmp = LHS.getOperand(1);
+          if (auto *CK = dyn_cast<ConstantSDNode>(LHS.getOperand(0))) {
+            A = InnerCmp.getOperand(1); B = InnerCmp.getOperand(2);
+            InnerCC = (int)CK->getZExtValue();
+          }
+        }
+        if (InnerCC >= 0) {
+          if (!TakenWhenTrue) InnerCC = InvertV810CondCode((V810CC::CondCodes)InnerCC);
+          Cond = DAG.getConstant(InnerCC, DL, MVT::i32);
+          Cmp = DAG.getNode(V810ISD::CMP, DL, VTWithGlue, Chain, A, B);
+          return DAG.getNode(V810ISD::BCOND, DL, VT, Cmp, Cond, Dest, Cmp.getValue(1));
+        }
+      }
+    }
+  }
   if (LHS.getValueType().isFloatingPoint()) {
     Cond = DAG.getConstant(FloatCondCodeToCC(CC), DL, MVT::i32);
     Cmp = DAG.getNode(V810ISD::FCMP, DL, VTWithGlue, Chain, LHS, RHS);
@@ -1087,4 +1122,12 @@ V810TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
     return std::make_pair(0U, &V810::GenRegsRegClass);
   }
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
+}
+
+bool V810TargetLowering::isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM, Type *Ty, unsigned AddrSpace, Instruction *I) const {
+  if (V810RRAddr)
+    return TargetLowering::isLegalAddressingMode(DL, AM, Ty, AddrSpace, I);
+  if (AM.BaseGV) return false;                 /* globals are built with movhi/movea (or gp-relative by the DAG combine), never folded into ld/st here */
+  if (AM.Scale != 0) return false;             /* no index register */
+  return isInt<16>(AM.BaseOffs);               /* disp16[reg] (reg may be r0 for an absolute address) */
 }

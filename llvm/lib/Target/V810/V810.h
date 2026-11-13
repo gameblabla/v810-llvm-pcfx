@@ -14,12 +14,14 @@ class PassRegistry;
 class V810TargetMachine;
 
 FunctionPass *createV810BranchSelectionPass();
+FunctionPass *createV810FoldSetfBranchPass();
 FunctionPass *createV810ISelDag(V810TargetMachine &TM, CodeGenOptLevel OptLevel);
 
 void LowerV810MachineInstrToMCInst(const MachineInstr *MI, MCInst &OutMI,
                                    AsmPrinter &AP);
 
 void initializeV810BSelPass(PassRegistry &);
+void initializeV810FoldSetfBranchPass(PassRegistry &);
 void initializeV810DAGToDAGISelLegacyPass(PassRegistry &);
 }
 

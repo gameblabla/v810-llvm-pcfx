@@ -4,6 +4,12 @@ using namespace llvm;
 
 #define DEBUG_TYPE "v810tti"
 
+#include "llvm/Support/CommandLine.h"
+#include <tuple>
+static cl::opt<unsigned> V810LSRMode(
+    "v810-lsr-mode", cl::init(2), cl::Hidden,
+    cl::desc("V810 LSR cost order: 0 = LLVM default, 1 = base adds first, 2 = estimated instructions (2-address adds count double) first"));
+
 void V810TTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
                                           TTI::UnrollingPreferences &UP,
                                           OptimizationRemarkEmitter *ORE) const {
@@ -128,5 +134,19 @@ InstructionCost V810TTIImpl::getArithmeticInstrCost(
 
   default:
     return 1;
+  }
+}
+bool V810TTIImpl::isLSRCostLess(const TTI::LSRCost &C1, const TTI::LSRCost &C2) const {
+  switch (V810LSRMode) {
+  case 1:
+    return std::tie(C1.NumBaseAdds, C1.NumRegs, C1.AddRecCost, C1.NumIVMuls, C1.ScaleCost, C1.ImmCost, C1.SetupCost) <
+           std::tie(C2.NumBaseAdds, C2.NumRegs, C2.AddRecCost, C2.NumIVMuls, C2.ScaleCost, C2.ImmCost, C2.SetupCost);
+  case 2: {
+    /* every base add is mov+add on a two-address ISA with no reg+reg addressing */
+    const unsigned I1 = C1.AddRecCost + 2 * C1.NumBaseAdds + C1.NumIVMuls + C1.ImmCost, I2 = C2.AddRecCost + 2 * C2.NumBaseAdds + C2.NumIVMuls + C2.ImmCost;
+    return std::tie(I1, C1.NumRegs, C1.SetupCost, C1.ScaleCost) < std::tie(I2, C2.NumRegs, C2.SetupCost, C2.ScaleCost);
+  }
+  default:
+    return BaseT::isLSRCostLess(C1, C2);
   }
 }
