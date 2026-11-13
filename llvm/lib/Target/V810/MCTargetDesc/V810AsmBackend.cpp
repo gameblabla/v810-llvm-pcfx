@@ -136,6 +136,27 @@ namespace {
       }
     }
 
+    // A conditional branch only reaches +-256 bytes. When its target is further away (or in another section / undefined)
+    // it is relaxed like GNU as does: `b<!cc> .+6; jr target` (BcondLong).
+    bool mayNeedRelaxation(unsigned Opcode, ArrayRef<MCOperand> Operands,
+                           const MCSubtargetInfo &STI) const override {
+      return Opcode == V810::Bcond && Operands.size() >= 2 && Operands[1].isExpr();
+    }
+
+    bool fixupNeedsRelaxationAdvanced(const MCFragment &, const MCFixup &Fixup,
+                                      const MCValue &, uint64_t Value,
+                                      bool Resolved) const override {
+      if (Fixup.getKind() != V810::fixup_v810_9_pcrel)
+        return false;
+      return !Resolved || !isInt<9>((int64_t)Value);
+    }
+
+    void relaxInstruction(MCInst &Inst,
+                          const MCSubtargetInfo &STI) const override {
+      assert(Inst.getOpcode() == V810::Bcond);
+      Inst.setOpcode(V810::BcondLong);
+    }
+
     bool writeNopData(raw_ostream &OS, uint64_t Count,
                       const MCSubtargetInfo *STI) const override {
       uint64_t NumNops = Count / 2;

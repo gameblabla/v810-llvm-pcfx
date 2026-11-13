@@ -12,9 +12,21 @@
 #include "llvm/CodeGen/SelectionDAGNodes.h"
 #include "llvm/CodeGen/ValueTypes.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
 
 using namespace llvm;
+
+// Experiments (SupernaviX/v810-llvm issues #6, #7); default off = unchanged code generation.
+static cl::opt<bool> V810JumpExpensive(
+    "v810-jump-expensive", cl::Hidden, cl::init(false),
+    cl::desc("V810: treat conditional branches as expensive (fewer short-circuit branches, more setcc/and/or)"));
+static cl::opt<unsigned> V810PrefFuncAlign(
+    "v810-pref-func-align", cl::Hidden, cl::init(0),
+    cl::desc("V810: preferred function alignment in bytes (0 = target default)"));
+static cl::opt<unsigned> V810PrefLoopAlign(
+    "v810-pref-loop-align", cl::Hidden, cl::init(0),
+    cl::desc("V810: preferred loop header alignment in bytes (0 = none)"));
 
 namespace {
   class V810CCState : public CCState {
@@ -151,6 +163,13 @@ V810TargetLowering::V810TargetLowering(const TargetMachine &TM,
   setTargetDAGCombine({ISD::LOAD, ISD::STORE});
 
   MaxStoresPerMemcpy = 3;
+
+  if (V810JumpExpensive)
+    setJumpIsExpensive(true);
+  if (V810PrefFuncAlign)
+    setPrefFunctionAlignment(Align(V810PrefFuncAlign));
+  if (V810PrefLoopAlign)
+    setPrefLoopAlignment(Align(V810PrefLoopAlign));
 
   computeRegisterProperties(Subtarget->getRegisterInfo());
 }

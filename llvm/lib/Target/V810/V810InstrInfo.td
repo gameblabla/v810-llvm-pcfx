@@ -562,6 +562,15 @@ let Uses = [SR5] in {
     [WriteBranch]
   >;
 
+  // Long form of Bcond for the assembler's branch relaxation (V810AsmBackend): `b!cc .+6; jr target`.
+  // Never produced by instruction selection.
+  let isTerminator = 1, isBranch = 1, Size = 6 in
+  def BcondLong : Pseudo<
+    (outs), (ins condcode:$cond, bcondtarget:$disp),
+    "!BcondLong $cond, $disp",
+    []
+  >;
+
   def SETF : FormatII<0b010010,
     (outs GenRegs:$r2), (ins condcode:$imm),
     "setf $imm, $r2",

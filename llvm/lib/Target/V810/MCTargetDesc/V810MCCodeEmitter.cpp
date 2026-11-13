@@ -56,6 +56,23 @@ public:
 void V810MCCodeEmitter::encodeInstruction(const MCInst &MI, SmallVectorImpl<char> &CB,
                                           SmallVectorImpl<MCFixup> &Fixups,
                                           const MCSubtargetInfo &STI) const {
+  if (MI.getOpcode() == V810::BcondLong) {
+    // b<!cc> .+6 ; jr target   (the inverse of condition N is N ^ 8: BV/BNV, BL/BNL, BE/BNE, BNH/BH, BN/BP, BR/NOP, BLT/BGE, BLE/BGT)
+    MCInst Skip;
+    Skip.setOpcode(V810::Bcond);
+    Skip.addOperand(MCOperand::createImm((MI.getOperand(0).getImm() ^ 8) & 0xF));
+    Skip.addOperand(MCOperand::createImm(6));
+    encodeInstruction(Skip, CB, Fixups, STI);
+    MCInst Jr;
+    Jr.setOpcode(V810::JR);
+    Jr.addOperand(MI.getOperand(1));
+    size_t First = Fixups.size();
+    encodeInstruction(Jr, CB, Fixups, STI);
+    for (size_t I = First; I != Fixups.size(); ++I)
+      Fixups[I].setOffset(Fixups[I].getOffset() + 2);   // the jr follows the 2-byte skip branch
+    return;
+  }
+
   const MCInstrDesc &Desc = MCII.get(MI.getOpcode());
 
   unsigned Size = Desc.getSize();
