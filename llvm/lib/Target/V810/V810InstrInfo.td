@@ -580,6 +580,7 @@ let Uses = [SR5] in {
 }
 
 let isTerminator = 1, isBarrier = 1, isBranch = 1 in {
+  // printed as "jmp [rN]" by V810InstPrinter::printJmpInstruction; the asm parser strips jmp's brackets
   let isIndirectBranch = 1, r2 = 0 in
   def JMP : FormatI<0b000110,
     (outs), (ins GenRegs:$r1),
@@ -1062,6 +1063,8 @@ def : Pat<(V810Lo (V810Hi texternalsym:$inhi), texternalsym:$inlo),
           (MOVEA (MOVHI (i32 R0), texternalsym:$inhi), texternalsym:$inlo)>;
 def : Pat<(V810Lo (V810Hi tconstpool:$inhi), tconstpool:$inlo),
           (MOVEA (MOVHI (i32 R0), tconstpool:$inhi), tconstpool:$inlo)>;
+def : Pat<(V810Lo (V810Hi tjumptable:$inhi), tjumptable:$inlo),
+          (MOVEA (MOVHI (i32 R0), tjumptable:$inhi), tjumptable:$inlo)>;
 // Including register-relative addresses
 def : Pat<(V810RegRelative tglobaladdr:$inrel, GenRegs:$reg),
           (MOVEA (i32 $reg), tglobaladdr:$inrel)>;

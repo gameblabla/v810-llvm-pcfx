@@ -96,6 +96,8 @@ void V810PassConfig::addIRPasses() {
   addPass(createAtomicExpandLegacyPass());
 
   TargetPassConfig::addIRPasses();
+  if (getOptLevel() != CodeGenOptLevel::None)
+    addPass(createV810NarrowPhiPass());
 }
 
 void V810PassConfig::addPreRegAlloc() {

@@ -36,6 +36,9 @@ public:
 
   bool isLSRCostLess(const TTI::LSRCost &C1, const TTI::LSRCost &C2) const override;
 
+  // div/divu leave the remainder in r30: keep `n / d` + `n % d` as a pair (DivRemPairs would rebuild the remainder with mul+sub)
+  bool hasDivRemOp(Type *DataType, bool IsSigned) const override { return DataType->isIntegerTy(32); }
+
   InstructionCost getIntImmCost(const APInt &Imm, Type *Ty,
                                 TTI::TargetCostKind CostKind) const override;
   InstructionCost getIntImmCostInst(unsigned Opcode, unsigned Idx, const APInt &Imm, Type *Ty,

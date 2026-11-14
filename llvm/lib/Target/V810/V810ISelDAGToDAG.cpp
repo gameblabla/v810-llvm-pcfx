@@ -1,6 +1,12 @@
 #include "V810TargetMachine.h"
+#include "MCTargetDesc/V810MCAsmInfo.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/Support/CommandLine.h"
 using namespace llvm;
+
+static cl::opt<bool> V810NoLoFold(
+    "v810-no-lo-fold", cl::Hidden, cl::init(false),
+    cl::desc("V810: do not fold lo(sym+off) of a single-use global address into the load/store displacement"));
 
 #define DEBUG_TYPE "v810-isel"
 #define PASS_NAME "V810 DAG-> DAG Pattern Instruction Selection"
@@ -68,6 +74,30 @@ bool V810DAGToDAGISel::SelectADDRri(SDValue Addr,
     Base = Addr.getOperand(1);
     Offset = Addr.getOperand(0);
     return true;
+  }
+  // A global address used by this one access only: movhi hi(g+off) + lo(g+off)[reg] (GCC's form) instead of movhi + movea + disp.
+  // When the movhi/movea pair is shared by several accesses (one struct base), it has more uses and is kept.
+  if (!V810NoLoFold) {
+    SDValue LoN = Addr;
+    int64_t Extra = 0;
+    if (CurDAG->isBaseWithConstantOffset(Addr) && Addr.hasOneUse()) {
+      LoN = Addr.getOperand(0);
+      Extra = cast<ConstantSDNode>(Addr.getOperand(1))->getSExtValue();
+    }
+    if (LoN.getOpcode() == V810ISD::LO && LoN.hasOneUse() && LoN.getOperand(0).getOpcode() == V810ISD::HI &&
+        LoN.getOperand(0).hasOneUse()) {
+      if (auto *GA = dyn_cast<GlobalAddressSDNode>(LoN.getOperand(1))) {
+        int64_t Off = GA->getOffset() + Extra;
+        if (isInt<32>(Off)) {
+          SDLoc DL(Addr);
+          SDValue HiT = CurDAG->getTargetGlobalAddress(GA->getGlobal(), DL, MVT::i32, Off, V810::S_V810_HI);
+          SDValue Ops[] = {CurDAG->getRegister(V810::R0, MVT::i32), HiT};
+          Base = SDValue(CurDAG->getMachineNode(V810::MOVHI, DL, MVT::i32, Ops), 0);
+          Offset = CurDAG->getTargetGlobalAddress(GA->getGlobal(), DL, MVT::i32, Off, V810::S_V810_LO);
+          return true;
+        }
+      }
+    }
   }
   if (CurDAG->isBaseWithConstantOffset(Addr)) {
     ConstantSDNode *CN = cast<ConstantSDNode>(Addr.getOperand(1));

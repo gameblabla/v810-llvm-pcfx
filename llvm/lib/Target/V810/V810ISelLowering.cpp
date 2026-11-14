@@ -51,6 +51,27 @@ static cl::opt<bool> V810GAOffsetFold(
     "v810-ga-offset-fold", cl::Hidden, cl::init(false),
     cl::desc("V810: fold constant offsets into non-small-data global addresses (LLVM default; off: stage 1 11.50 -> 11.75 fps)"));
 
+// Compiler items C2-C6 of StarSoldier3D docs/PLAN_COMPILER_C_PATTERNS_2026-11-14.md (all on by default; the options turn them off).
+// mul is 13 cycles (+ the constant in a register): x*k with a constant becomes a Horner chain of shifts and add/sub over the
+// non-adjacent form of k (x*84 = ((x<<2 + x)<<2 + x)<<2: 5 one-cycle ops) when it needs at most this many shift/add/sub/neg ops.
+static cl::opt<unsigned> V810MulDecompose(
+    "v810-mul-decompose", cl::Hidden, cl::init(6),
+    cl::desc("V810: max shift/add/sub ops for a multiply by a constant (0 = always mul)"));
+// A min/max select (x < C ? C : x, or x against a bound computed outside the block) keeps x on the fall-through path:
+// the copy of the bound goes out of line (GCC 4.9's clamp code), so the common in-range case costs one not-taken branch (1 cycle)
+// instead of a taken branch over a mov (3 cycles).
+static cl::opt<bool> V810SelectBias(
+    "v810-select-bias", cl::Hidden, cl::init(true),
+    cl::desc("V810: clamp selects keep the clamped variable on the fall-through path"));
+// There is no zero-extending load: (zext (load i8)) == C is compared as (sext (load i8)) == (int8)C, saving the andi.
+static cl::opt<bool> V810ZextCmp(
+    "v810-zext-cmp", cl::Hidden, cl::init(true),
+    cl::desc("V810: equality compares of byte/halfword loads use the sign-extending load"));
+enum { V810_SELECT_LIKELY = 0x100 };   // flag in the condition immediate of V810ISD::SELECT_CC / SELECT_CC_Int
+static cl::opt<unsigned> V810MinJumpTable(
+    "v810-min-jump-table", cl::Hidden, cl::init(5),
+    cl::desc("V810: minimum number of cases for a jump table (0 = no jump tables)"));
+
 bool V810TargetLowering::isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const {
   if (V810GAOffsetFold || IsGPRelative(GA->getGlobal()))
     return TargetLowering::isOffsetFoldingLegal(GA);
@@ -93,8 +114,12 @@ V810TargetLowering::V810TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BR_CC, MVT::i32, Custom);
   setOperationAction(ISD::BR_CC, MVT::f32, Custom);
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
-  setOperationAction(ISD::BRIND, MVT::Other, Expand);
+  // jump tables: BR_JT expands to load-from-table + brind (jmp [reg]); the table is a .long list in .rodata
+  setOperationAction(ISD::BRIND, MVT::Other, V810MinJumpTable ? Legal : Expand);
   setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  setOperationAction(ISD::JumpTable, MVT::i32, Custom);
+  if (V810MinJumpTable)
+    setMinimumJumpTableEntries(V810MinJumpTable);
 
   // SELECT is just a SELECT_CC with hardcoded cond, expand it to that 
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
@@ -151,7 +176,8 @@ V810TargetLowering::V810TargetLowering(const TargetMachine &TM,
 
   setOperationAction(ISD::CTPOP, MVT::i32, Expand);
   setOperationAction(ISD::CTTZ , MVT::i32, Expand);
-  setOperationAction(ISD::CTLZ , MVT::i32, Expand);
+  setOperationAction(ISD::CTLZ , MVT::i32, Custom);
+  setOperationAction(ISD::CTLZ_ZERO_POISON, MVT::i32, Custom);
   setOperationAction(ISD::ROTL, MVT::i32, Expand);
   setOperationAction(ISD::ROTR, MVT::i32, Expand);
   // If we have native bit twiddlers, use em
@@ -189,7 +215,7 @@ V810TargetLowering::V810TargetLowering(const TargetMachine &TM,
 
   setMinStackArgumentAlignment(Align(4));
 
-  setTargetDAGCombine({ISD::LOAD, ISD::STORE});
+  setTargetDAGCombine({ISD::LOAD, ISD::STORE, ISD::MUL, ISD::SETCC, ISD::BR_CC, ISD::SELECT_CC});
 
   MaxStoresPerMemcpy = 3;
 
@@ -272,7 +298,7 @@ void V810TargetLowering::computeKnownBitsForTargetNode(
     break;
   }
   case V810ISD::SELECT_CC: {
-    auto CC = (V810CC::CondCodes) cast<ConstantSDNode>(Op.getOperand(2).getNode())->getZExtValue();
+    auto CC = (V810CC::CondCodes) (cast<ConstantSDNode>(Op.getOperand(2).getNode())->getZExtValue() & 0xf);
     if (CC == V810CC::CC_BR) // always true
       Known = DAG.computeKnownBits(Op.getOperand(0), DemandedElts, Depth + 1);
     else if (CC == V810CC::CC_NOP) // always false
@@ -701,6 +727,34 @@ static SDValue LowerConstantPool(SDValue Op, SelectionDAG &DAG) {
   return DAG.getNode(V810ISD::LO, DL, VT, Hi, LoTarget);
 }
 
+// ctlz without the 43-instruction popcount expansion: a branchless binary search, 6 instructions per step
+// (c = x <u 2^(32-s); t = c << log2(s); x <<= t; n += t for s = 16, 8, 4, 2; then n += x >= 0). ctlz(0) = 32 falls out.
+// cttz is expanded by the generic code through ctlz once ctlz is Custom.
+static SDValue LowerCTLZ(SDValue Op, SelectionDAG &DAG) {
+  SDLoc DL(Op);
+  SDValue X = Op.getOperand(0);
+  SDValue N;
+  static const unsigned Steps[] = {16, 8, 4, 2};
+  for (unsigned S : Steps) {
+    SDValue C = DAG.getSetCC(DL, MVT::i32, X, DAG.getConstant(1u << (32 - S), DL, MVT::i32), ISD::SETULT);
+    SDValue T = DAG.getNode(ISD::SHL, DL, MVT::i32, C, DAG.getConstant(Log2_32(S), DL, MVT::i32));
+    X = DAG.getNode(ISD::SHL, DL, MVT::i32, X, T);
+    N = N ? DAG.getNode(ISD::ADD, DL, MVT::i32, N, T) : T;
+  }
+  SDValue Top = DAG.getSetCC(DL, MVT::i32, X, DAG.getConstant(0, DL, MVT::i32), ISD::SETGE);
+  return DAG.getNode(ISD::ADD, DL, MVT::i32, N, Top);
+}
+
+static SDValue LowerJumpTable(SDValue Op, SelectionDAG &DAG) {
+  JumpTableSDNode *JT = cast<JumpTableSDNode>(Op);
+  SDLoc DL(Op);
+  EVT VT = Op.getValueType();
+  SDValue HiTarget = DAG.getTargetJumpTable(JT->getIndex(), VT, V810::S_V810_HI);
+  SDValue LoTarget = DAG.getTargetJumpTable(JT->getIndex(), VT, V810::S_V810_LO);
+  SDValue Hi = DAG.getNode(V810ISD::HI, DL, VT, HiTarget);
+  return DAG.getNode(V810ISD::LO, DL, VT, Hi, LoTarget);
+}
+
 static SDValue LowerConstantFP(SDValue Op, SelectionDAG &DAG) {
   EVT ResType = Op.getValueType();
   assert(ResType == MVT::f32);
@@ -800,6 +854,27 @@ static SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) {
   SDLoc DL(Op);
   EVT VT = Op.getValueType();
 
+  // Clamp shape: the two values are the two compared operands (min/max). If exactly one of them is a constant or a value from
+  // outside this block (a bound), the other is the value usually kept: make it the true value and mark the select biased.
+  unsigned Bias = 0;
+  if (V810SelectBias && !LHS.getValueType().isFloatingPoint() &&
+      ((TrueVal == LHS && FalseVal == RHS) || (TrueVal == RHS && FalseVal == LHS))) {
+    // a constant is the bound; otherwise a value from outside the block (argument, loop invariant) against one computed here
+    bool LB = isa<ConstantSDNode>(LHS), RB = isa<ConstantSDNode>(RHS);
+    if (!LB && !RB) {
+      LB = LHS.getOpcode() == ISD::CopyFromReg;
+      RB = RHS.getOpcode() == ISD::CopyFromReg;
+    }
+    if (LB != RB) {
+      SDValue Likely = LB ? RHS : LHS;
+      if (FalseVal == Likely) {
+        std::swap(TrueVal, FalseVal);
+        CC = ISD::getSetCCInverse(CC, LHS.getValueType());
+      }
+      Bias = V810_SELECT_LIKELY;
+    }
+  }
+
   SDVTList VTWithGlue = DAG.getVTList(VT, MVT::Glue);
   SDValue Cond;
   SDValue Cmp;
@@ -807,7 +882,7 @@ static SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) {
     Cond = DAG.getConstant(FloatCondCodeToCC(CC), DL, MVT::i32);
     Cmp = DAG.getNode(V810ISD::FCMP, DL, VTWithGlue, DAG.getEntryNode(), LHS, RHS);
   } else {
-    Cond = DAG.getConstant(IntCondCodeToCC(CC), DL, MVT::i32);
+    Cond = DAG.getConstant(IntCondCodeToCC(CC) | Bias, DL, MVT::i32);
     Cmp = DAG.getNode(V810ISD::CMP, DL, VTWithGlue, DAG.getEntryNode(), LHS, RHS);
   }
 
@@ -925,6 +1000,9 @@ LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::GlobalTLSAddress: return LowerGlobalAddress(Op, DAG, this); // luckily no threads
   case ISD::BlockAddress:     return LowerBlockAddress(Op, DAG);
   case ISD::ConstantPool:     return LowerConstantPool(Op, DAG);
+  case ISD::JumpTable:        return LowerJumpTable(Op, DAG);
+  case ISD::CTLZ:
+  case ISD::CTLZ_ZERO_POISON:  return LowerCTLZ(Op, DAG);
   case ISD::ConstantFP:       return LowerConstantFP(Op, DAG);
   case ISD::BR_CC:            return LowerBR_CC(Op, DAG);
   case ISD::SELECT_CC:        return LowerSELECT_CC(Op, DAG);
@@ -1019,6 +1097,136 @@ static SDValue PerformStoreCombine(SDNode *N,
   return NewST;
 }
 
+// x * K (constant) -> shifts + add/sub (Horner over the non-adjacent form of |K|), when that needs at most V810MulDecompose ops.
+// The V810 is two-address: the chain is one `mov x, t` and then shl/add/sub in place on t, x stays live. mul costs 13 cycles.
+// i64 (X << c) * Y -> (X * Y) << c when X and Y are 32-bit values sign- (or zero-) extended: the multiply is then one 32x32->64
+// `mul`/`mulu` instead of a 64x64 expansion (mulu + 2 mul + adds). InstCombine makes this shape from (int64)(int32)(p >> c) feeding
+// the next product (it becomes ashr(mul(sext(a) << c, sext(b)), 32)), i.e. two chained fx_mulq.
+// highest product bit any user of the i64 value N reads: trunc to i32 -> 31, (srl/sra N, c) only truncated -> c + 31, else 63
+static unsigned wideMulTopDemandedBit(SDNode *N) {
+  unsigned Top = 0;
+  for (SDNode *U : N->users()) {
+    unsigned T = 63;
+    if (U->getOpcode() == ISD::TRUNCATE && U->getValueType(0) == MVT::i32)
+      T = 31;
+    else if ((U->getOpcode() == ISD::SRL || U->getOpcode() == ISD::SRA) && isa<ConstantSDNode>(U->getOperand(1))) {
+      bool AllTrunc = true;
+      for (SDNode *UU : U->users())
+        AllTrunc &= UU->getOpcode() == ISD::TRUNCATE && UU->getValueType(0) == MVT::i32;
+      uint64_t C = U->getConstantOperandVal(1);
+      if (AllTrunc && C < 32)
+        T = C + 31;
+    }
+    Top = std::max(Top, T);
+  }
+  return Top;
+}
+
+static SDValue PerformWideMulCombine(SDNode *N, TargetLowering::DAGCombinerInfo &DCI) {
+  SelectionDAG &DAG = DCI.DAG;
+  // (sext x) * K where InstCombine shrank a negative 32-bit constant to the product bits it needs (0xFFFFFD999A for -0x26666 when
+  // only bits 8..39 are read): K agrees with sext(low32(K)) on every demanded bit, so use that and keep the 32x32->64 multiply.
+  if (auto *K = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+    const APInt &KV = K->getAPIntValue();
+    SDValue X = N->getOperand(0);
+    if (!KV.isSignedIntN(32) && DAG.ComputeNumSignBits(X) > 32) {
+      unsigned Top = wideMulTopDemandedBit(N);
+      APInt SK = KV.trunc(32).sext(64);
+      APInt Mask = APInt::getLowBitsSet(64, Top + 1);
+      if (Top < 63 && (KV & Mask) == (SK & Mask)) {
+        SDLoc DL(N);
+        return DAG.getNode(ISD::MUL, DL, MVT::i64, X, DAG.getConstant(SK, DL, MVT::i64));
+      }
+    }
+  }
+  for (unsigned I = 0; I < 2; ++I) {
+    SDValue S = N->getOperand(I), Y = N->getOperand(1 - I);
+    if (S.getOpcode() != ISD::SHL || !isa<ConstantSDNode>(S.getOperand(1)))
+      continue;
+    SDValue X = S.getOperand(0);
+    bool Signed = DAG.ComputeNumSignBits(X) > 32 && DAG.ComputeNumSignBits(Y) > 32;
+    bool Unsigned = DAG.computeKnownBits(X).countMinLeadingZeros() >= 32 && DAG.computeKnownBits(Y).countMinLeadingZeros() >= 32;
+    if (!Signed && !Unsigned)
+      continue;
+    SDLoc DL(N);
+    SDValue M = DAG.getNode(ISD::MUL, DL, MVT::i64, X, Y);
+    return DAG.getNode(ISD::SHL, DL, MVT::i64, M, S.getOperand(1));
+  }
+  return SDValue();
+}
+
+static SDValue PerformMulCombine(SDNode *N, TargetLowering::DAGCombinerInfo &DCI) {
+  if (N->getValueType(0) == MVT::i64)
+    return PerformWideMulCombine(N, DCI);
+  if (!V810MulDecompose || N->getValueType(0) != MVT::i32)
+    return SDValue();
+  auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1));
+  if (!C)
+    return SDValue();
+  int64_t K = C->getSExtValue();
+  bool Neg = K < 0;
+  uint64_t M = (uint64_t)(Neg ? -K : K) & 0xffffffffull;
+  if (M <= 1 || (!Neg && isPowerOf2_64(M)))
+    return SDValue();                      // the generic combiner handles 0, 1, -1 and powers of two
+  // non-adjacent form, least significant digit first
+  SmallVector<int, 34> D;
+  for (uint64_t V = M; V; V >>= 1) {
+    int Dg = 0;
+    if (V & 1) { Dg = 2 - (int)(V & 3); V -= (int64_t)Dg; }
+    D.push_back(Dg);
+  }
+  unsigned NNZ = 0, Last = 0;
+  for (unsigned I = 0; I < D.size(); ++I)
+    if (D[I]) { ++NNZ; Last = I; }
+  unsigned Low = 0;
+  while (!D[Low]) ++Low;
+  unsigned Ops = 2 * (NNZ - 1) + (Low ? 1 : 0) + (Neg ? 1 : 0);
+  if (Ops > V810MulDecompose)
+    return SDValue();
+  assert(D[Last] == 1 && "NAF of a positive number starts with +1");
+  SelectionDAG &DAG = DCI.DAG;
+  SDLoc DL(N);
+  SDValue X = N->getOperand(0);
+  SDValue Acc = X;
+  unsigned Pos = Last;
+  for (int I = (int)Last - 1; I >= (int)Low; --I) {
+    if (!D[I]) continue;
+    Acc = DAG.getNode(ISD::SHL, DL, MVT::i32, Acc, DAG.getConstant(Pos - I, DL, MVT::i32));
+    Acc = DAG.getNode(D[I] > 0 ? ISD::ADD : ISD::SUB, DL, MVT::i32, Acc, X);
+    Pos = I;
+  }
+  if (Pos)
+    Acc = DAG.getNode(ISD::SHL, DL, MVT::i32, Acc, DAG.getConstant(Pos, DL, MVT::i32));
+  if (Neg)
+    Acc = DAG.getNode(ISD::SUB, DL, MVT::i32, DAG.getConstant(0, DL, MVT::i32), Acc);
+  return Acc;
+}
+
+// (zextload i8/i16 p) ==/!= C  ->  (sextload p) ==/!= sext(C): the V810 loads sign-extend, the zext costs an andi.
+static SDValue SextForEqCompare(SDValue L, SDValue R, ISD::CondCode CC, TargetLowering::DAGCombinerInfo &DCI, SDValue &NewR) {
+  if (!V810ZextCmp || (CC != ISD::SETEQ && CC != ISD::SETNE))
+    return SDValue();
+  auto *LD = dyn_cast<LoadSDNode>(L);
+  auto *RC = dyn_cast<ConstantSDNode>(R);
+  if (!LD || !RC || LD->getExtensionType() != ISD::ZEXTLOAD || !LD->isSimple() || !L.hasOneUse() ||
+      LD->getAddressingMode() != ISD::UNINDEXED || L.getValueType() != MVT::i32)
+    return SDValue();
+  EVT MemVT = LD->getMemoryVT();
+  unsigned Bits = MemVT.getSizeInBits();
+  if (MemVT != MVT::i8 && MemVT != MVT::i16)
+    return SDValue();
+  uint64_t CV = RC->getZExtValue();
+  if (CV >> Bits)
+    return SDValue();                      // never equal; leave it to the generic folds
+  SelectionDAG &DAG = DCI.DAG;
+  SDLoc DL(LD);
+  SDValue NewLD = DAG.getExtLoad(ISD::SEXTLOAD, DL, MVT::i32, LD->getChain(), LD->getBasePtr(), MemVT, LD->getMemOperand());
+  DAG.ReplaceAllUsesOfValueWith(SDValue(LD, 1), NewLD.getValue(1));   // chain only; the value's one use is the compare we rebuild
+  DCI.AddToWorklist(NewLD.getNode());
+  NewR = DAG.getSignedConstant(SignExtend64(CV, Bits), SDLoc(R), MVT::i32);
+  return NewLD;
+}
+
 SDValue V810TargetLowering::
 PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const {
   switch (N->getOpcode()) {
@@ -1027,6 +1235,29 @@ PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const {
     return PerformLoadCombine(N, DCI, this);
   case ISD::STORE:
     return PerformStoreCombine(N, DCI, this);
+  case ISD::MUL:
+    return PerformMulCombine(N, DCI);
+  case ISD::SETCC: {
+    SDValue NewR;
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
+    if (SDValue NewL = SextForEqCompare(N->getOperand(0), N->getOperand(1), CC, DCI, NewR))
+      return DCI.DAG.getSetCC(SDLoc(N), N->getValueType(0), NewL, NewR, CC);
+    return SDValue();
+  }
+  case ISD::BR_CC: {   // chain, cc, lhs, rhs, dest
+    SDValue NewR;
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(1))->get();
+    if (SDValue NewL = SextForEqCompare(N->getOperand(2), N->getOperand(3), CC, DCI, NewR))
+      return DCI.DAG.getNode(ISD::BR_CC, SDLoc(N), MVT::Other, N->getOperand(0), N->getOperand(1), NewL, NewR, N->getOperand(4));
+    return SDValue();
+  }
+  case ISD::SELECT_CC: {   // lhs, rhs, t, f, cc
+    SDValue NewR;
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(4))->get();
+    if (SDValue NewL = SextForEqCompare(N->getOperand(0), N->getOperand(1), CC, DCI, NewR))
+      return DCI.DAG.getNode(ISD::SELECT_CC, SDLoc(N), N->getValueType(0), NewL, NewR, N->getOperand(2), N->getOperand(3), N->getOperand(4));
+    return SDValue();
+  }
   }
 }
 
@@ -1069,7 +1300,9 @@ V810TargetLowering::ExpandSelectCC(MachineInstr &MI, MachineBasicBlock *BB) cons
   Register Dest = MI.getOperand(0).getReg();
   Register TrueSrc = MI.getOperand(1).getReg();
   Register FalseSrc = MI.getOperand(2).getReg();
-  unsigned CC = (V810CC::CondCodes)MI.getOperand(3).getImm();
+  unsigned CCImm = MI.getOperand(3).getImm();
+  unsigned CC = CCImm & 0xf;
+  bool Likely = CCImm & V810_SELECT_LIKELY;   // the true value is the usual one (clamp): keep it on the fall-through
 
   /*
     Split this block into the following control flow structure:
@@ -1099,8 +1332,14 @@ V810TargetLowering::ExpandSelectCC(MachineInstr &MI, MachineBasicBlock *BB) cons
   SinkMBB->transferSuccessorsAndUpdatePHIs(ThisMBB);
 
   // Add the two successors of ThisMBB
-  ThisMBB->addSuccessor(IfFalseMBB);
-  ThisMBB->addSuccessor(SinkMBB);
+  if (Likely) {
+    // block placement then lays SinkMBB after ThisMBB (b<!cc> to the out-of-line copy, not taken in the common case)
+    ThisMBB->addSuccessor(IfFalseMBB, BranchProbability(1, 16));
+    ThisMBB->addSuccessor(SinkMBB, BranchProbability(15, 16));
+  } else {
+    ThisMBB->addSuccessor(IfFalseMBB);
+    ThisMBB->addSuccessor(SinkMBB);
+  }
 
   // ThisMBB ends with a Bcond
   BuildMI(ThisMBB, dl, TII.get(V810::Bcond))

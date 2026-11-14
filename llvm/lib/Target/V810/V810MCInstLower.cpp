@@ -83,6 +83,8 @@ static MCOperand LowerOperand(const MachineInstr *MI,
     return LowerBlockAddress(MI, MO, AP);
   case MachineOperand::MO_ConstantPoolIndex:
     return LowerConstantPoolIndex(MI, MO, AP);
+  case MachineOperand::MO_JumpTableIndex:
+    return LowerSymbolOperand(MO, AP.GetJTISymbol(MO.getIndex()), 0, AP);
   case MachineOperand::MO_MachineBasicBlock:
     return LowerMBBAddress(MI, MO, AP);
   case MachineOperand::MO_RegisterMask:
