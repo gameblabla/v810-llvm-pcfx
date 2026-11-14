@@ -54,6 +54,12 @@ static cl::opt<bool> V810GAOffsetFold(
 // Compiler items C2-C6 of StarSoldier3D docs/PLAN_COMPILER_C_PATTERNS_2026-11-14.md (all on by default; the options turn them off).
 // mul is 13 cycles (+ the constant in a register): x*k with a constant becomes a Horner chain of shifts and add/sub over the
 // non-adjacent form of k (x*84 = ((x<<2 + x)<<2 + x)<<2: 5 one-cycle ops) when it needs at most this many shift/add/sub/neg ops.
+// i64 shifts by a variable amount (fx_dot2_shr / fx_mulq with a run-time shift): inline shl/shr/sar + one select (SHL/SRL/SRA_PARTS
+// expanded by TargetLowering::expandShiftParts) instead of a __ashldi3/__lshrdi3/__ashrdi3 libgcc call (call, arg moves, 13 instructions,
+// caller-saved spills, an icache line elsewhere). Off: the libgcc calls.
+static cl::opt<bool> V810InlineShift64(
+    "v810-inline-shift64", cl::Hidden, cl::init(true),
+    cl::desc("V810: expand 64-bit variable shifts inline instead of calling libgcc"));
 static cl::opt<unsigned> V810MulDecompose(
     "v810-mul-decompose", cl::Hidden, cl::init(6),
     cl::desc("V810: max shift/add/sub ops for a multiply by a constant (0 = always mul)"));
@@ -138,9 +144,9 @@ V810TargetLowering::V810TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SSUBO, MVT::i32, Expand);
   setOperationAction(ISD::UADDO_CARRY, MVT::i32, Expand);
   setOperationAction(ISD::USUBO_CARRY, MVT::i32, Expand);
-  setOperationAction(ISD::SHL_PARTS, MVT::i32, Expand);
-  setOperationAction(ISD::SRA_PARTS, MVT::i32, Expand);
-  setOperationAction(ISD::SRL_PARTS, MVT::i32, Expand);
+  setOperationAction(ISD::SHL_PARTS, MVT::i32, V810InlineShift64 ? Custom : Expand);
+  setOperationAction(ISD::SRA_PARTS, MVT::i32, V810InlineShift64 ? Custom : Expand);
+  setOperationAction(ISD::SRL_PARTS, MVT::i32, V810InlineShift64 ? Custom : Expand);
 
   // all of these expand to our native MUL_LOHI and DIVREM opcodes
   setOperationAction(ISD::SMUL_LOHI, MVT::i32, Custom);
@@ -1016,6 +1022,13 @@ LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::ATOMIC_CMP_SWAP_WITH_SUCCESS:
                               return LowerATOMIC_CMP_SWAP_WITH_SUCCESS(Op, DAG);
   case ISD::ATOMIC_FENCE:     return LowerATOMIC_FENCE(Op, DAG);
+  case ISD::SHL_PARTS:
+  case ISD::SRA_PARTS:
+  case ISD::SRL_PARTS: {
+    SDValue Lo, Hi;
+    expandShiftParts(Op.getNode(), Lo, Hi, DAG);
+    return DAG.getMergeValues({Lo, Hi}, SDLoc(Op));
+  }
   }
 }
 

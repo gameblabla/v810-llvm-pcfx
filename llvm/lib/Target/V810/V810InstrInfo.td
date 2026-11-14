@@ -384,6 +384,13 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
   >;
 }
 
+// shl/shr/sar by a register use only the low 5 bits of the count, so an `and n, 31` feeding the count is free (the inline 64-bit shift
+// expansion masks every count: x << (s & 31), (hi << 1) << (~s & 31)). Isel patterns, not a DAG combine, so no generic combine ever sees
+// an unmasked i32 shift by >= 32.
+def : Pat<(shl GenRegs:$a, (and GenRegs:$n, 31)), (SHLr GenRegs:$a, GenRegs:$n)>;
+def : Pat<(srl GenRegs:$a, (and GenRegs:$n, 31)), (SHRr GenRegs:$a, GenRegs:$n)>;
+def : Pat<(sra GenRegs:$a, (and GenRegs:$n, 31)), (SARr GenRegs:$a, GenRegs:$n)>;
+
 // Maths
 
 let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1, V810_CYFlag = 1, V810_OVFlag = 1 in {
