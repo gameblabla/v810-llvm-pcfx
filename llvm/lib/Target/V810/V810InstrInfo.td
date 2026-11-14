@@ -980,6 +980,12 @@ let Predicates = [IsV830] in {
 
 // Zero immediate.
 def : Pat<(i32 0), (COPY (i32 R0))>;
+// Stores of zero use r0 directly (GCC: st.w r0, d[r]); otherwise the COPY above becomes a vreg and is rematerialized as mov 0, rN.
+let AddedComplexity = 10, Predicates = [NoIOMemOps] in {
+def : Pat<(store (i32 0), ADDRri:$addr), (ST_W ADDRri:$addr, (i32 R0))>;
+def : Pat<(truncstorei16 (i32 0), ADDRri:$addr), (ST_H ADDRri:$addr, (i32 R0))>;
+def : Pat<(truncstorei8 (i32 0), ADDRri:$addr), (ST_B ADDRri:$addr, (i32 R0))>;
+}
 // Smol immediate (up to 5 bits).
 def : Pat<(i32 simm5:$val),
           (MOVi imm:$val)>;

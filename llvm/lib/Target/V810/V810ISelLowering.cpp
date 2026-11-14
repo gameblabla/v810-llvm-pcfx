@@ -35,6 +35,27 @@ static cl::opt<unsigned> V810PrefFuncAlign(
 static cl::opt<unsigned> V810PrefLoopAlign(
     "v810-pref-loop-align", cl::Hidden, cl::init(0),
     cl::desc("V810: preferred loop header alignment in bytes (0 = none)"));
+// The V810 has no conditional move: every select becomes a compare + branch over a copy (ExpandSelectCC), one per select, even when
+// several selects share one condition (SimplifyCFG speculation of `if (c) { a += 8; x <<= 8; }` gives two). Reporting selects as
+// unsupported makes CodeGenPrepare turn each group of selects with the same condition back into ONE branch diamond (GCC's code).
+static cl::opt<bool> V810SelectBranch(
+    "v810-select-branch", cl::Hidden, cl::init(false),
+    cl::desc("V810: selects are not supported (CodeGenPrepare forms one branch per group of selects with the same condition)"));
+
+bool V810TargetLowering::isSelectSupported(SelectSupportKind) const { return !V810SelectBranch; }
+
+// Folding a constant offset into a non-small-data GlobalAddress gives every struct field its own movhi/movea pair (g_dq[n].a = ..;
+// g_dq[n].b = ..: one hi/lo pair + add per field). Without the fold the base (g + n*size) is shared and the fields are disp16[base], as GCC.
+// gp-relative globals keep the fold (sdaoff(sym+off)[gp] is one instruction).
+static cl::opt<bool> V810GAOffsetFold(
+    "v810-ga-offset-fold", cl::Hidden, cl::init(false),
+    cl::desc("V810: fold constant offsets into non-small-data global addresses (LLVM default; off: stage 1 11.50 -> 11.75 fps)"));
+
+bool V810TargetLowering::isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const {
+  if (V810GAOffsetFold || IsGPRelative(GA->getGlobal()))
+    return TargetLowering::isOffsetFoldingLegal(GA);
+  return false;
+}
 
 namespace {
   class V810CCState : public CCState {
@@ -1128,6 +1149,8 @@ bool V810TargetLowering::isLegalAddressingMode(const DataLayout &DL, const AddrM
   if (V810RRAddr)
     return TargetLowering::isLegalAddressingMode(DL, AM, Ty, AddrSpace, I);
   if (AM.BaseGV) return false;                 /* globals are built with movhi/movea (or gp-relative by the DAG combine), never folded into ld/st here */
-  if (AM.Scale != 0) return false;             /* no index register */
+  /* no index register: Scale 0 (base reg) or Scale 1 WITHOUT a base reg (LSR's canonical form of a single register: 1*reg + imm,
+   * which is just disp16[reg]; rejecting it made LSR keep one base register per struct field in slot loops, ebullets_update 93 instr vs 46) */
+  if (AM.Scale != 0 && !(AM.Scale == 1 && !AM.HasBaseReg)) return false;
   return isInt<16>(AM.BaseOffs);               /* disp16[reg] (reg may be r0 for an absolute address) */
 }

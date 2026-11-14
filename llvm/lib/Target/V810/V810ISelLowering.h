@@ -38,6 +38,9 @@ namespace llvm {
 
     const char *getTargetNodeName(unsigned Opcode) const override;
 
+    bool isSelectSupported(SelectSupportKind Kind) const override;
+    bool isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const override;
+
     void computeKnownBitsForTargetNode(const SDValue Op,
                                        KnownBits &Known,
                                        const APInt &DemandedElts,
