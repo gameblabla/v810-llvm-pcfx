@@ -8,8 +8,8 @@ using namespace llvm;
 #include <tuple>
 static cl::opt<unsigned> V810LSRRegW("v810-lsr-regw", cl::init(1), cl::Hidden, cl::desc("V810 LSR mode 3: weight of one register in the instruction-equivalent cost"));
 static cl::opt<unsigned> V810LSRMode(
-    "v810-lsr-mode", cl::init(2), cl::Hidden,
-    cl::desc("V810 LSR cost order: 0 = LLVM default, 1 = base adds first, 2 = estimated instructions (2-address adds count double) first"));
+    "v810-lsr-mode", cl::init(3), cl::Hidden,
+    cl::desc("V810 LSR cost order: 0 = LLVM default, 1 = base adds first, 2 = estimated instructions (2-address adds count double) first, 3 = instructions + registers (default since the 1*reg addressing fix: stage 1 11.78 -> 11.82, smaller in every file)"));
 
 void V810TTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
                                           TTI::UnrollingPreferences &UP,
