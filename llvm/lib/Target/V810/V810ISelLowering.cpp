@@ -73,7 +73,14 @@ static cl::opt<bool> V810SelectBias(
 static cl::opt<bool> V810ZextCmp(
     "v810-zext-cmp", cl::Hidden, cl::init(true),
     cl::desc("V810: equality compares of byte/halfword loads use the sign-extending load"));
-enum { V810_SELECT_LIKELY = 0x100 };   // flag in the condition immediate of V810ISD::SELECT_CC / SELECT_CC_Int
+enum { V810_SELECT_LIKELY = 0x100,     // flags in the condition immediate of V810ISD::SELECT_CC / SELECT_CC_Int
+       V810_SELECT_MINMAX = 0x200 };   // integer select whose two values are the two compared operands
+// A min/max select whose one value is a loop-carried accumulator (a PHI of this block's IR block, dead after the select)
+// keeps the accumulator on the branch edge and on the likely path: the result then shares the accumulator's register (no copy
+// back to the PHI every iteration) and the rare update goes out of line (`if (p > x1) x1 = p` over a vertex list).
+static cl::opt<bool> V810SelectAcc(
+    "v810-select-acc", cl::Hidden, cl::init(true),
+    cl::desc("V810: min/max selects of a loop-carried accumulator keep the accumulator on the fall-through"));
 static cl::opt<unsigned> V810MinJumpTable(
     "v810-min-jump-table", cl::Hidden, cl::init(5),
     cl::desc("V810: minimum number of cases for a jump table (0 = no jump tables)"));
@@ -863,6 +870,9 @@ static SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) {
   // Clamp shape: the two values are the two compared operands (min/max). If exactly one of them is a constant or a value from
   // outside this block (a bound), the other is the value usually kept: make it the true value and mark the select biased.
   unsigned Bias = 0;
+  if (!LHS.getValueType().isFloatingPoint() &&
+      ((TrueVal == LHS && FalseVal == RHS) || (TrueVal == RHS && FalseVal == LHS)))
+    Bias |= V810_SELECT_MINMAX;   // ExpandSelectCC: a loop-carried min/max accumulator may override the choice below
   if (V810SelectBias && !LHS.getValueType().isFloatingPoint() &&
       ((TrueVal == LHS && FalseVal == RHS) || (TrueVal == RHS && FalseVal == LHS))) {
     // a constant is the bound; otherwise a value from outside the block (argument, loop invariant) against one computed here
@@ -877,7 +887,7 @@ static SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) {
         std::swap(TrueVal, FalseVal);
         CC = ISD::getSetCCInverse(CC, LHS.getValueType());
       }
-      Bias = V810_SELECT_LIKELY;
+      Bias |= V810_SELECT_LIKELY;
     }
   }
 
@@ -1316,6 +1326,44 @@ V810TargetLowering::ExpandSelectCC(MachineInstr &MI, MachineBasicBlock *BB) cons
   unsigned CCImm = MI.getOperand(3).getImm();
   unsigned CC = CCImm & 0xf;
   bool Likely = CCImm & V810_SELECT_LIKELY;   // the true value is the usual one (clamp): keep it on the fall-through
+
+  if (V810SelectAcc && (CCImm & V810_SELECT_MINMAX)) {
+    MachineRegisterInfo &MRI = BB->getParent()->getRegInfo();
+    // R is a loop-carried accumulator: a PHI of this IR block (no inner loop between it and here) that takes this select's
+    // own result back (directly or through one COPY), and every use of R is in BB, none after MI.  A PHI left by an earlier
+    // select of the same block (a straight-line max chain: no reason to expect the old value to be kept) does not qualify.
+    auto deadAcc = [&](Register R) -> bool {
+      if (!R.isVirtual())
+        return false;
+      MachineInstr *D = MRI.getUniqueVRegDef(R);
+      if (!D || !D->isPHI() || D->getParent()->getBasicBlock() != BB->getBasicBlock())
+        return false;
+      bool Carried = false;
+      for (unsigned i = 1; i < D->getNumOperands(); i += 2) {
+        Register In = D->getOperand(i).getReg();
+        if (In == Dest) { Carried = true; break; }
+        MachineInstr *C = In.isVirtual() ? MRI.getUniqueVRegDef(In) : nullptr;
+        if (C && C->isCopy() && C->getOperand(1).getReg() == Dest) { Carried = true; break; }
+      }
+      if (!Carried)
+        return false;
+      for (MachineInstr &U : MRI.use_nodbg_instructions(R))
+        if (U.getParent() != BB)
+          return false;
+      for (MachineBasicBlock::iterator I = std::next(MachineBasicBlock::iterator(MI)), E = BB->end(); I != E; ++I)
+        if (I->readsRegister(R, nullptr))
+          return false;
+      return true;
+    };
+    bool TA = deadAcc(TrueSrc), FA = deadAcc(FalseSrc);
+    if (FA && !TA) {
+      std::swap(TrueSrc, FalseSrc);
+      CC = InvertV810CondCode((V810CC::CondCodes)CC);
+      Likely = true;
+    } else if (TA && !FA) {
+      Likely = true;
+    }
+  }
 
   /*
     Split this block into the following control flow structure:

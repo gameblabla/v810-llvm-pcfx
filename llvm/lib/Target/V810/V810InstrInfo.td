@@ -21,6 +21,7 @@ def HI16 : SDNodeXForm<imm, [{
 def uimm5 : PatLeaf<(imm), [{ return isUInt<5>(N->getZExtValue()); }]>;
 def simm5 : PatLeaf<(imm), [{ return isInt<5>(N->getSExtValue()); }]>;
 def uimm16 : PatLeaf<(imm), [{ return isUInt<16>(N->getZExtValue()); }]>;
+def uimm8 : PatLeaf<(imm), [{ return isUInt<8>(N->getZExtValue()); }]>;
 def simm16 : PatLeaf<(imm), [{ return isInt<16>(N->getSExtValue()); }]>;
 def imm32 : PatLeaf<(imm), [{ return isUInt<32>(N->getZExtValue()) || isInt<32>(N->getSExtValue()); }]>;
 def MOVHIimm : PatLeaf<(imm), [{
@@ -1026,6 +1027,10 @@ def : Pat<(i32 (sextloadi1 ADDRri:$addr)),
 let Predicates = [NoIOMemOps] in {
 def : Pat<(i32 (zextloadi8 ADDRri:$addr)), (ANDI (LD_B ADDRri:$addr), 255)>;
 def : Pat<(i32 (zextloadi16 ADDRri:$addr)), (ANDI (LD_H ADDRri:$addr), 65535)>;
+// (zextload p) & C with C inside the loaded width: one andi on the sign-extending load (the mask drops the sign
+// bits anyway), not andi 255 / 65535 + andi C.  tblgen folds the load only when the and is its single use.
+def : Pat<(i32 (and (zextloadi8 ADDRri:$addr), uimm8:$m)), (ANDI (LD_B ADDRri:$addr), imm:$m)>;
+def : Pat<(i32 (and (zextloadi16 ADDRri:$addr), uimm16:$m)), (ANDI (LD_H ADDRri:$addr), imm:$m)>;
 def : Pat<(i32 (extloadi1 ADDRri:$addr)), (LD_B ADDRri:$addr)>;
 def : Pat<(i32 (zextloadi1 ADDRri:$addr)), (ANDI (LD_B ADDRri:$addr), 1)>;
 def : Pat<(i32 (sextloadi1 ADDRri:$addr)),

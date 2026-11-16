@@ -94,6 +94,7 @@ class V810InstrInfo : public V810GenInstrInfo {
   bool optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
                             Register SrcReg2, int64_t CmpMask, int64_t CmpValue,
                             const MachineRegisterInfo *MRI) const override;
+  bool optimizeCompareInstrOld(MachineInstr &CmpInstr, Register SrcReg) const;
 
   bool shouldClusterMemOps(ArrayRef<const MachineOperand *> BaseOps1,
                            int64_t Offset1, bool OffsetIsScalable1,

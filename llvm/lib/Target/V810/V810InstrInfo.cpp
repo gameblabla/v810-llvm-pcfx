@@ -5,8 +5,15 @@
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineScheduler.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
+
+// optimizeCompareInstr: drop cmp 0 / 1 / -1 behind and / or / xor / not / shifts / divu too (they set OV = 0) and
+// rewrite lt / ge behind add / sub / mul / div without nsw to n / p (OV may be 1 there).  Off = the old rule, which
+// also removed cmp 0 in front of blt / ble behind a wrapping add (wrong when the add overflows).
+static cl::opt<bool> V810CmpZero("v810-cmp-zero", cl::Hidden, cl::init(true),
+    cl::desc("V810: flag-aware removal of cmp 0/1/-1 behind the instruction that computed the register"));
 
 #define GET_INSTRINFO_CTOR_DTOR
 #include "V810GenInstrInfo.inc"
@@ -364,14 +371,154 @@ static bool tryGetCondCode(MachineInstr &MI, V810CC::CondCodes &CC) {
   }
 }
 
+// How the PSW left by an integer instruction relates to the PSW of `cmp 0, dst` (Z = dst == 0, S = sign of dst,
+// OV = 0, CY = 0), per the V810 architecture manual (U10082EJ, chapter 5 flag tables).
+enum V810FlagKind {
+  V810FK_None,   // not known to set S and Z from its destination (float ops: -0.0 sets Z; anything not listed)
+  V810FK_Arith,  // S, Z of dst; OV / CY of the operation (add, sub, mul, div): OV may be 1
+  V810FK_OV0     // S, Z of dst; OV = 0 (and, or, xor, not, shifts, divu); CY unchanged or the shifted-out bit
+};
+static V810FlagKind flagKindOf(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case V810::ADDri: case V810::ADDI: case V810::ADDrr: case V810::SUB:
+  case V810::MUL: case V810::MULU: case V810::DIV:
+    return V810FK_Arith;
+  case V810::AND: case V810::ANDI: case V810::OR: case V810::ORI: case V810::XOR: case V810::XORI: case V810::NOT:
+  case V810::SHLi: case V810::SHLr: case V810::SHRi: case V810::SHRr: case V810::SARi: case V810::SARr:
+  case V810::DIVU:
+    return V810FK_OV0;
+  default:
+    return V810FK_None;
+  }
+}
+
+// A flag reader of `cmp K, r` (K = 0, 1 or -1) as a condition on the flags of `cmp 0, r`; false if there is none.
+static bool condAsCmp0(V810CC::CondCodes CC, int64_t K, V810CC::CondCodes &Out) {
+  Out = CC;
+  if (K == 0)
+    return true;
+  if (K == 1) {                                    // r < 1 == r <= 0, r >= 1 == r > 0, r <u 1 == r == 0
+    switch (CC) {
+    case V810CC::CC_LT: Out = V810CC::CC_LE; return true;
+    case V810CC::CC_GE: Out = V810CC::CC_GT; return true;
+    case V810CC::CC_C:  Out = V810CC::CC_E;  return true;
+    case V810CC::CC_NC: Out = V810CC::CC_NE; return true;
+    default: return false;
+    }
+  }
+  if (K == -1) {                                   // r > -1 == r >= 0, r <= -1 == r < 0
+    switch (CC) {
+    case V810CC::CC_GT: Out = V810CC::CC_GE; return true;
+    case V810CC::CC_LE: Out = V810CC::CC_LT; return true;
+    default: return false;
+    }
+  }
+  return false;
+}
+
+// The condition to test on the flags of the defining instruction instead of those of `cmp 0, r`; false if none.
+static bool condOnDef(V810CC::CondCodes CC, V810FlagKind K, bool NoSWrap, V810CC::CondCodes &Out) {
+  Out = CC;
+  switch (CC) {
+  case V810CC::CC_E: case V810CC::CC_NE: case V810CC::CC_N: case V810CC::CC_P:
+    return true;
+  case V810CC::CC_LT:                              // S ^ OV with OV = 0 is S
+    if (K == V810FK_OV0 || NoSWrap) return true;
+    Out = V810CC::CC_N; return true;
+  case V810CC::CC_GE:
+    if (K == V810FK_OV0 || NoSWrap) return true;
+    Out = V810CC::CC_P; return true;
+  case V810CC::CC_LE: case V810CC::CC_GT:          // (S ^ OV) | Z: no single-flag form
+    return K == V810FK_OV0 || NoSWrap;
+  case V810CC::CC_H:  Out = V810CC::CC_NE; return true;   // unsigned r > 0
+  case V810CC::CC_NH: Out = V810CC::CC_E;  return true;   // unsigned r <= 0
+  default:
+    return false;                                  // c / nc / v / nv: constant after cmp 0, rare
+  }
+}
+
+static void setCondCode(MachineInstr &MI, V810CC::CondCodes CC) {
+  MI.getOperand(MI.getOpcode() == V810::Bcond ? 0 : 1).setImm(CC);
+}
+
 bool V810InstrInfo::optimizeCompareInstr(MachineInstr &MI, Register SrcReg,
                                          Register SrcReg2, int64_t CmpMask,
                                          int64_t CmpValue, const MachineRegisterInfo *MRI) const {
-  // We only optimize CMP 0, <reg>
-  if (CmpMask == 0 || CmpValue != 0) {
+  // CMP 0 / 1 / -1, <reg>: use the flags of the instruction that computed <reg> (V810CmpZero: off = the old rule).
+  if (CmpMask == 0 || CmpValue < -1 || CmpValue > 1) {
     return false;
   }
+  if (!V810CmpZero) {
+    if (CmpValue != 0)
+      return false;
+    return optimizeCompareInstrOld(MI, SrcReg);
+  }
 
+  const TargetRegisterInfo *TRI = &getRegisterInfo();
+  // Find the operation which set <reg>: this block, or up a chain of single-predecessor blocks (SR5 then becomes a
+  // live-in of every block after the def's).
+  MachineInstr *Def = nullptr;
+  SmallVector<MachineBasicBlock *, 4> Path;
+  auto From = std::next(MachineBasicBlock::reverse_iterator(MI));
+  for (MachineBasicBlock *BB = MI.getParent();;) {
+    for (MachineInstr &Inst : make_range(From, BB->rend())) {
+      if (Inst.definesRegister(SrcReg, TRI)) {
+        Def = &Inst;
+        break;
+      }
+      if (Inst.definesRegister(V810::SR5, TRI) || Inst.isCall() || Inst.hasUnmodeledSideEffects())
+        return false;
+    }
+    if (Def)
+      break;
+    if (BB->pred_size() != 1 || Path.size() >= 4)
+      return false;
+    Path.push_back(BB);
+    BB = *BB->pred_begin();
+    if (BB == MI.getParent())
+      return false;
+    From = BB->rbegin();
+  }
+  V810FlagKind Kind = flagKindOf(*Def);
+  // The def must write SR5 itself (not a pseudo or a variant that leaves it alone).
+  if (Kind == V810FK_None || !Def->definesRegister(V810::SR5, TRI))
+    return false;
+  bool NoSWrap = Def->getFlag(MachineInstr::NoSWrap);
+
+  // Every reader of this compare's flags must be a Bcond / SETF in this block with a rewrite; SR5 must not live out.
+  SmallVector<std::pair<MachineInstr *, V810CC::CondCodes>, 4> Rewrites;
+  bool Clobbered = false;
+  for (MachineInstr &Instr : make_range(std::next(MachineBasicBlock::iterator(MI)), MI.getParent()->end())) {
+    V810CC::CondCodes CC, C0, CD;
+    if (tryGetCondCode(Instr, CC)) {
+      if (!condAsCmp0(CC, CmpValue, C0) || !condOnDef(C0, Kind, NoSWrap, CD))
+        return false;
+      Rewrites.push_back({&Instr, CD});
+    } else if (Instr.readsRegister(V810::SR5, TRI)) {
+      return false;
+    }
+    if (Instr.definesRegister(V810::SR5, TRI)) {
+      Clobbered = true;
+      break;
+    }
+  }
+  if (!Clobbered) {
+    for (MachineBasicBlock *Successor : MI.getParent()->successors())
+      if (Successor->isLiveIn(V810::SR5))
+        return false;
+  }
+
+  for (auto &R : Rewrites)
+    setCondCode(*R.first, R.second);
+  MI.eraseFromParent();
+  Def->clearRegisterDeads(V810::SR5);
+  for (MachineBasicBlock *BB : Path)
+    if (!BB->isLiveIn(V810::SR5))
+      BB->addLiveIn(V810::SR5);
+  return true;
+}
+
+bool V810InstrInfo::optimizeCompareInstrOld(MachineInstr &MI, Register SrcReg) const {
   const TargetRegisterInfo *TRI = &getRegisterInfo();
 
   // Find the operation which set <reg>. 
