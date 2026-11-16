@@ -30,6 +30,8 @@
 
 # Nested build directory
 /build*
+!/build-pcfx-v810-llvm.sh
+/pcfx-v810-llvm/
 
 #==============================================================================#
 # Explicit files to ignore (only matches one).

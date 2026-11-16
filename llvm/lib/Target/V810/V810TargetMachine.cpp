@@ -110,6 +110,9 @@ bool V810PassConfig::addInstSelector() {
 }
 
 void V810PassConfig::addPreEmitPass() {
+  // hide flag-use stalls (branch right behind its flag writer) before branch sizes are fixed
+  if (getOptLevel() != CodeGenOptLevel::None)
+    addPass(createV810FlagStallPass());
   addPass(&BranchRelaxationPassID);
   addPass(createV810BranchSelectionPass());
 }
