@@ -47,7 +47,13 @@ class V810AsmParser : public MCTargetAsmParser {
   ParseStatus parseJumpTargetOperand(OperandVector &Operands, V810MCExpr::Specifier S);
   ParseStatus parseCondOperand(OperandVector &Operands);
   template<unsigned N>
+  ParseStatus doParseImmOperand(OperandVector &Operands, int64_t Min, int64_t Max);
+  template<unsigned N>
   ParseStatus parseImmOperand(OperandVector &Operands);
+  template<unsigned N>
+  ParseStatus parseUImmOperand(OperandVector &Operands);
+  template<unsigned N>
+  ParseStatus parseSImmOperand(OperandVector &Operands);
 
   ParseStatus MatchOperandParserCustomImpl(OperandVector &Operands, StringRef Mnemonic);
   ParseStatus parseOperand(OperandVector &Operands, StringRef Name);
@@ -131,8 +137,10 @@ public:
       return 0 <= CE->getValue() && CE->getValue() < 16;
     return false;
   }
-  bool isImm5() const { return isImm(); }
+  bool isUImm5() const { return isImm(); }
+  bool isSImm5() const { return isImm(); }
   bool isImm16() const { return isImm(); }
+  bool isSImm16() const { return isImm(); }
 
   MCRegister getReg() const override {
     assert((Kind == k_Register) && "Invalid access!");
@@ -222,13 +230,25 @@ public:
     addExpr(Inst, getImm());
   }
 
-  void addImm5Operands(MCInst &Inst, unsigned N) const {
+  void addUImm5Operands(MCInst &Inst, unsigned N) const {
+    assert(N == 1 && "Invalid number of operands!");
+
+    addExpr(Inst, getImm());
+  }
+
+  void addSImm5Operands(MCInst &Inst, unsigned N) const {
     assert(N == 1 && "Invalid number of operands!");
 
     addExpr(Inst, getImm());
   }
 
   void addImm16Operands(MCInst &Inst, unsigned N) const {
+    assert(N == 1 && "Invalid number of operands!");
+
+    addExpr(Inst, getImm());
+  }
+
+  void addSImm16Operands(MCInst &Inst, unsigned N) const {
     assert(N == 1 && "Invalid number of operands!");
 
     addExpr(Inst, getImm());
@@ -438,7 +458,7 @@ V810AsmParser::parseMEMOperand(OperandVector &Operands) {
   if (getLexer().is(AsmToken::LBrac)) {
     EVal = MCConstantExpr::create(0, getContext());
   } else {
-    if (parsePrimaryExpr(EVal, E))
+    if (getParser().parseExpression(EVal, E))
       return ParseStatus::Failure;
     int64_t Value;
     if (!isa<V810MCExpr>(EVal) && !EVal->evaluateAsAbsolute(Value)) {
@@ -540,7 +560,7 @@ V810AsmParser::parseCondOperand(OperandVector &Operands) {
 // an immediate, but emitting a warning if the size is wrong
 template<unsigned N>
 ParseStatus
-V810AsmParser::parseImmOperand(OperandVector &Operands) {
+V810AsmParser::doParseImmOperand(OperandVector &Operands, int64_t Min, int64_t Max) {
   SMLoc Start = getLexer().getLoc();
 
   std::unique_ptr<V810Operand> Op;
@@ -554,8 +574,8 @@ V810AsmParser::parseImmOperand(OperandVector &Operands) {
     const MCExpr *Expr = Op->getImm();
     int64_t Val;
     if (Expr->evaluateAsAbsolute(Val)) {
-      if (!isInt<N>(Val) && !isUInt<N>((uint64_t) Val)) {
-        bool Fatal = Warning(Start, "immediate out of range, must be between " + Twine(minIntN(N)) + " and " + Twine(maxUIntN(N)));
+      if (Val < Min || Val > Max) {
+        bool Fatal = Warning(Start, "immediate out of range, must be between " + Twine(Min) + " and " + Twine(Max));
         if (Fatal) return ParseStatus::Failure;
       }
     } else if (!isa<V810MCExpr>(Expr)) {
@@ -567,6 +587,24 @@ V810AsmParser::parseImmOperand(OperandVector &Operands) {
   Operands.push_back(std::move(Op));
 
   return ParseStatus::Success;
+}
+
+template<unsigned N>
+ParseStatus
+V810AsmParser::parseImmOperand(OperandVector &Operands) {
+  return doParseImmOperand<N>(Operands, minIntN(N), (int64_t)maxUIntN(N));
+}
+
+template<unsigned N>
+ParseStatus
+V810AsmParser::parseUImmOperand(OperandVector &Operands) {
+  return doParseImmOperand<N>(Operands, 0, (int64_t)maxUIntN(N));
+}
+
+template<unsigned N>
+ParseStatus
+V810AsmParser::parseSImmOperand(OperandVector &Operands) {
+  return doParseImmOperand<N>(Operands, minIntN(N), maxIntN(N));
 }
 
 // We need some slightly unusual logic to parse registers, and that seems hard to express in tablegen.
@@ -681,10 +719,10 @@ V810AsmParser::parseV810AsmOperand(std::unique_ptr<V810Operand> &Op) {
 static bool evalPseudoOp(V810MCExpr::Specifier S, int64_t &Value) {
   switch (S) {
   case V810::S_V810_LO:
-    Value = EvalLo(Value);
+    Value = (int16_t) EvalLo(Value);
     return true;
   case V810::S_V810_HI:
-    Value = EvalHi(Value);
+    Value = (int16_t) EvalHi(Value);
     return true;
   default:
     return false;
@@ -713,6 +751,10 @@ bool V810AsmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc) {
   // Try constant folding hi and lo
   int64_t Value;
   if (Res->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr())) {
+    if (!isInt<32>(Value) && !isUInt<32>(Value)) {
+      bool Fatal = Warning(StartLoc, "immediate out of range, must be between " + Twine(minIntN(32)) + " and " + Twine(maxUIntN(32)));
+      if (Fatal) return true;
+    }
     if (evalPseudoOp(Spec, Value)) {
       Res = MCConstantExpr::create(Value, getContext());
       return false;

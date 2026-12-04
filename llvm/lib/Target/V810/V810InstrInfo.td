@@ -4,17 +4,17 @@ include "V810Subtargets.td"
 
 // split a 32-bit immediate into low and high bits
 def IMM32_LO16 : SDNodeXForm<imm, [{
-  int64_t lo = EvalLo(N->getSExtValue());
+  uint16_t lo = EvalLo(N->getSExtValue());
   return CurDAG->getTargetConstant(lo, SDLoc(N), MVT::i32);
 }]>;
 def IMM32_HI16 : SDNodeXForm<imm, [{
-  int64_t hi = EvalHi(N->getSExtValue());
+  uint16_t hi = EvalHi(N->getSExtValue());
   return CurDAG->getTargetConstant(hi, SDLoc(N), MVT::i32);
 }]>;
 
 // grab the high 16 bits from a 32-bit immediate
 def HI16 : SDNodeXForm<imm, [{
-  int64_t hi = EvalHi0(N->getSExtValue());
+  uint16_t hi = EvalHi0(N->getSExtValue());
   return CurDAG->getTargetConstant(hi, SDLoc(N), MVT::i32);
 }]>;
 
@@ -50,9 +50,14 @@ def V810CondAsmOperand : AsmOperandClass {
   let ParserMethod = "parseCondOperand";
 }
 
-def V810Imm5AsmOperand : AsmOperandClass {
-  let Name = "Imm5";
-  let ParserMethod = "parseImmOperand<5>";
+def V810UImm5AsmOperand : AsmOperandClass {
+  let Name = "UImm5";
+  let ParserMethod = "parseUImmOperand<5>";
+}
+
+def V810SImm5AsmOperand : AsmOperandClass {
+  let Name = "SImm5";
+  let ParserMethod = "parseSImmOperand<5>";
 }
 
 def V810Imm16AsmOperand : AsmOperandClass {
@@ -60,21 +65,26 @@ def V810Imm16AsmOperand : AsmOperandClass {
   let ParserMethod = "parseImmOperand<16>";
 }
 
+def V810SImm16AsmOperand : AsmOperandClass {
+  let Name = "SImm16";
+  let ParserMethod = "parseSImmOperand<16>";
+}
+
 def uimm5Op : Operand<i32> {
   let DecoderMethod = "DecodeUIMM<5>";
-  let ParserMatchClass = V810Imm5AsmOperand;
+  let ParserMatchClass = V810UImm5AsmOperand;
 }
 def simm5Op : Operand<i32> {
   let DecoderMethod = "DecodeSIMM<5>";
-  let ParserMatchClass = V810Imm5AsmOperand;
+  let ParserMatchClass = V810SImm5AsmOperand;
 }
-def uimm16Op : Operand<i32> {
+def imm16Op : Operand<i32> {
   let DecoderMethod = "DecodeUIMM<16>";
   let ParserMatchClass = V810Imm16AsmOperand;
 }
 def simm16Op : Operand<i32> {
   let DecoderMethod = "DecodeSIMM<16>";
-  let ParserMatchClass = V810Imm16AsmOperand;
+  let ParserMatchClass = V810SImm16AsmOperand;
 }
 
 def MEMri : Operand<iPTR> {
@@ -263,7 +273,7 @@ let isMoveImm = 1, isReMaterializable = 1, isAsCheapAsAMove = 1 in
 def MOVi : FormatII<0b010000,
   (outs GenRegs:$r2), (ins simm5Op:$imm),
   "mov $imm, $r2",
-  [(set i32:$r2, simm5:$imm)],
+  [], // pattern matching below handles it better
   [WriteI]
 >;
 let isMoveReg = 1, isReMaterializable = 1, isAsCheapAsAMove = 1  in
@@ -275,7 +285,7 @@ def MOVr : FormatI<0b000000,
 >;
 let isMoveImm = 1, isMoveReg = 1, isReMaterializable = 1, isAsCheapAsAMove = 1 in {
   def MOVHI : FormatV<0b101111,
-    (outs GenRegs:$r2), (ins GenRegs:$r1, simm16Op:$imm),
+    (outs GenRegs:$r2), (ins GenRegs:$r1, imm16Op:$imm),
     "movhi $imm, $r1, $r2",
     [], // no pattern matching because this is very situational
     [WriteI]
@@ -291,7 +301,7 @@ let isMoveImm = 1, isMoveReg = 1, isReMaterializable = 1, isAsCheapAsAMove = 1 i
 // Bit ops
 let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
   def ANDI : FormatV<0b101101,
-    (outs GenRegs:$r2), (ins GenRegs:$r1, uimm16Op:$imm),
+    (outs GenRegs:$r2), (ins GenRegs:$r1, imm16Op:$imm),
     "andi $imm, $r1, $r2",
     [(set i32:$r2, (and GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
@@ -305,7 +315,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
   >;
 
   def ORI : FormatV<0b101100,
-    (outs GenRegs:$r2), (ins GenRegs:$r1, uimm16Op:$imm),
+    (outs GenRegs:$r2), (ins GenRegs:$r1, imm16Op:$imm),
     "ori $imm, $r1, $r2",
     [(set i32:$r2, (or GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
@@ -319,7 +329,7 @@ let Defs = [SR5], V810_ZFlag = 1, V810_SFlag = 1 in {
   >;
 
   def XORI : FormatV<0b101110,
-    (outs GenRegs:$r2), (ins GenRegs:$r1, uimm16Op:$imm),
+    (outs GenRegs:$r2), (ins GenRegs:$r1, imm16Op:$imm),
     "xori $imm, $r1, $r2",
     [(set i32:$r2, (xor GenRegs:$r1, uimm16:$imm))],
     [WriteALU]
