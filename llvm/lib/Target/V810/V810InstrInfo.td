@@ -276,7 +276,9 @@ def MOVi : FormatII<0b010000,
   [], // pattern matching below handles it better
   [WriteI]
 >;
-let isMoveReg = 1, isReMaterializable = 1, isAsCheapAsAMove = 1  in
+// hasSideEffects = 0: without a pattern TableGen guesses "unmodeled side effects", which made every register copy a
+// barrier for the schedulers and the flag-stall pass
+let isMoveReg = 1, isReMaterializable = 1, isAsCheapAsAMove = 1, hasSideEffects = 0 in
 def MOVr : FormatI<0b000000,
   (outs GenRegs:$r2), (ins GenRegs:$r1),
   "mov $r1, $r2",

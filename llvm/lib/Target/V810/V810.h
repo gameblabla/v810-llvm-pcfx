@@ -9,6 +9,8 @@ namespace llvm {
 class AsmPrinter;
 class FunctionPass;
 class MachineInstr;
+class MachineSchedContext;
+class ScheduleDAGInstrs;
 class MCInst;
 class PassRegistry;
 class V810TargetMachine;
@@ -17,6 +19,7 @@ FunctionPass *createV810BranchSelectionPass();
 FunctionPass *createV810FoldSetfBranchPass();
 FunctionPass *createV810NarrowPhiPass();
 FunctionPass *createV810FlagStallPass();
+ScheduleDAGInstrs *createV810PostRAScheduler(MachineSchedContext *C);
 FunctionPass *createV810ISelDag(V810TargetMachine &TM, CodeGenOptLevel OptLevel);
 
 void LowerV810MachineInstrToMCInst(const MachineInstr *MI, MCInst &OutMI,

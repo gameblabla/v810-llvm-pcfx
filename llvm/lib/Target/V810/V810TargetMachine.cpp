@@ -2,9 +2,11 @@
 #include "V810.h"
 #include "V810MachineFunctionInfo.h"
 #include "V810TargetMachine.h"
+#include "V810Subtarget.h"
 #include "V810TargetObjectFile.h"
 #include "V810TargetTransformInfo.h"
 #include "llvm/CodeGen/MachineScheduler.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -63,6 +65,8 @@ ScheduleDAGInstrs *V810TargetMachine::createMachineScheduler(MachineSchedContext
 }
 
 ScheduleDAGInstrs *V810TargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
+  if (C->MF->getSubtarget<V810Subtarget>().useV810PostRAScheduler())
+    return createV810PostRAScheduler(C);
   ScheduleDAGMI *DAG = new ScheduleDAGMI(C, std::make_unique<PostGenericScheduler>(C), true);
   DAG->addMutation(createLoadClusterDAGMutation(DAG->TII, DAG->TRI));
   return DAG;

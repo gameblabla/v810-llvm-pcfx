@@ -1,4 +1,5 @@
 #include "V810Subtarget.h"
+#include "llvm/Support/CommandLine.h"
 #include "V810.h"
 
 using namespace llvm;
@@ -48,3 +49,24 @@ V810Subtarget::V810Subtarget(const Triple &TT, const std::string &CPU,
     : V810GenSubtargetInfo(TT, CPU, /*TuneCPU*/ CPU, FS),
       InstrInfo(*this), TLInfo(TM, initializeSubtargetDependencies(TT, CPU, FS)), FrameLowering(),
       InstrItins(getInstrItineraryForCPU(getCPUName(TT, CPU))) {}
+namespace {
+enum class PostRASched { Default, V810, Generic, None };
+}
+static cl::opt<PostRASched> PostRASchedOpt(
+    "v810-postra-sched", cl::init(PostRASched::Default), cl::Hidden,
+    cl::desc("V810: post-RA scheduler (default: v810 on the PC-FX, generic elsewhere)"),
+    cl::values(clEnumValN(PostRASched::Default, "default", "v810 on the PC-FX (pcfx OS), generic elsewhere"),
+               clEnumValN(PostRASched::V810, "v810", "the V810 pipeline simulation (V810PostRASched.cpp)"),
+               clEnumValN(PostRASched::Generic, "generic", "LLVM's generic post-RA list scheduler"),
+               clEnumValN(PostRASched::None, "none", "no post-RA scheduling")));
+
+bool V810Subtarget::useV810PostRAScheduler() const {
+  return PostRASchedOpt == PostRASched::V810 || (PostRASchedOpt == PostRASched::Default && IsPCFX);
+}
+
+bool V810Subtarget::enablePostRAMachineScheduler() const {
+  if (PostRASchedOpt == PostRASched::None) return false;
+  if (useV810PostRAScheduler()) return true;
+  if (PostRASchedOpt == PostRASched::Generic) return enablePostRAScheduler();
+  return TargetSubtargetInfo::enablePostRAMachineScheduler();
+}

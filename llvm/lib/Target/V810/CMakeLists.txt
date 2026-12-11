@@ -20,6 +20,7 @@ add_llvm_target(V810CodeGen
   V810FoldSetfBranch.cpp
   V810FlagStall.cpp
   V810NarrowPhi.cpp
+  V810PostRASched.cpp
   V810FrameLowering.cpp
   V810InstrInfo.cpp
   V810ISelDAGToDAG.cpp
